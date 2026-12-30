@@ -1,4 +1,4 @@
-# Fork pauloswear/zapfast
+# Fork phstack/zapfast
 
 Fork pessoal do [crmne/zapfast](https://github.com/crmne/zapfast). Cada
 correção é enviada como PR isolado ao upstream; o branch `test-0.23.0-fixes`
@@ -137,6 +137,10 @@ desenho cresce; o espaço dela no chat não muda, então nada em volta se mexe.
 O build local também mantém `Scrolling::set_touchpad_scale(2.0)`, porque
 mesmo depois do 0.22.0 o touchpad rolava metade do que o Chrome rola nesta
 máquina ([#991](https://github.com/crmne/zapfast/issues/991)).
+
+## Cores no Linux
+
+No RPM 0.23.0-2, **Seguir o sistema** acompanha o modo claro ou escuro e mantém o verde do Zapfast, como na 0.22.2. O fork reverte o #1683. Temas personalizados e Omarchy continuam com suas próprias cores.
 
 ## Build local (RPM no Fedora)
 
