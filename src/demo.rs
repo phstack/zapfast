@@ -11658,7 +11658,7 @@ mod tests {
         });
         app.actions.push(crate::model::Action::ApplyPictureEdit);
         render(&mut app, &ctx);
-        crate::demo::tour::respond(&mut app);
+        crate::demo::tour::respond(&mut app, &ctx);
         let staged = app.pending.first().expect("a picture is staged");
         let path = match &staged.item {
             crate::app::Pending::File(path) => path.clone(),
@@ -11694,7 +11694,7 @@ mod tests {
         .expect("writes the picture without marks");
         app.actions.push(crate::model::Action::ApplyPictureEdit);
         render(&mut app, &ctx);
-        crate::demo::tour::respond(&mut app);
+        crate::demo::tour::respond(&mut app, &ctx);
         let at = app.staged_at(target).expect("still staged");
         let path = match &app.pending[at].item {
             crate::app::Pending::File(path) => path.clone(),
@@ -12396,7 +12396,7 @@ mod tests {
                     .unwrap()
                     .archived
             );
-            crate::demo::tour::respond(&mut app);
+            crate::demo::tour::respond(&mut app, &ctx);
             render(&mut app, &ctx);
             assert!(
                 app.chats

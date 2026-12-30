@@ -83,8 +83,8 @@ page keeps the earlier results and offers **Retry**; pressing Enter with the
 same search also retries that page. GIF search results play when they come into
 view and pause when they scroll away. A GIF or sticker that stopped more than
 five seconds ago may show its first frame for a moment when it plays again.
-In a conversation, holding the pointer over a GIF or animated sticker plays it,
-also while another window is in front.
+In this build, GIFs and animated stickers play automatically in the active chat.
+Turn off **Play stickers and GIFs automatically** to play them on hover.
 
 When you write a new text message with a web link and pause, ZapFast fetches
 that page, and its picture from wherever the page says it is, directly, through
@@ -257,8 +257,8 @@ The sticker tab works like WhatsApp's: a row of tabs holds **Recent**
 (the clock), **Favorites** (the star), each of your packs, and **+** for
 adding more. ZapFast adds **Received** (the speech bubble) after Favorites.
 Click a WebP sticker to send it; the picker stays open for the next one. The
-sticker shows in the chat at once, with a clock until it has gone out.
-Animated stickers play on hover. Lottie (`.was`) stickers received from
+sticker pops into place in the chat at once, with a clock until it has gone out.
+Lottie (`.was`) stickers received from
 WhatsApp also play here; sending and favoriting `.was` require native
 wire-format support and are not offered.
 

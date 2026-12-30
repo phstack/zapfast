@@ -3034,6 +3034,8 @@ struct View<'a> {
     /// Play a GIF or sticker under the pointer, in an inactive window too: the
     /// pointer reaches it there as well (#1352).
     hover_plays: bool,
+    /// Play animated stickers and GIFs without the pointer over them.
+    autoplay: bool,
     /// The motion photo of this chat whose clip plays.
     motion_playing: Option<&'a str>,
     player: &'a crate::audio::Player,
@@ -3542,6 +3544,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         now: crate::util::now(),
         animate: app.window_focused,
         hover_plays: true,
+        autoplay: app.settings.autoplay_animations,
         motion_playing: app
             .motion_playing
             .as_ref()
@@ -6228,6 +6231,45 @@ fn player_controls_id(chat: &str, message: &str) -> egui::Id {
     bubble_id(chat, message).with("player-controls")
 }
 
+/// Where to draw a sticker we just sent: it grows from 80% to its full size
+/// over a fifth of a second from the first time it is drawn, so a click in
+/// the picker answers at once, and finishes even if the sticker is delivered
+/// meanwhile. Anything older is drawn where it lies.
+fn send_pop(ui: &egui::Ui, message: &Message, rect: Rect) -> Rect {
+    if !message.from_me {
+        return rect;
+    }
+    let id = bubble_id(&message.chat, &message.id).with("send-pop");
+    let now = ui.input(|input| input.time);
+    let fresh =
+        matches!(message.status, Delivery::Pending) && message.timestamp > crate::util::now() - 10;
+    let start = ui.ctx().data_mut(|data| {
+        data.get_temp::<f64>(id).or_else(|| {
+            fresh.then(|| {
+                data.insert_temp(id, now);
+                now
+            })
+        })
+    });
+    let Some(start) = start else {
+        return rect;
+    };
+    let grown = pop_scale(now - start);
+    if grown < 1.0 {
+        crate::motion::request_frame(ui.ctx());
+    }
+    Rect::from_center_size(rect.center(), rect.size() * grown)
+}
+
+/// How large a sticker sent `elapsed` seconds ago is drawn: 80% at first,
+/// easing out to its full size after [`POP_SECONDS`].
+fn pop_scale(elapsed: f64) -> f32 {
+    let t = (elapsed / POP_SECONDS).clamp(0.0, 1.0) as f32;
+    0.8 + 0.2 * (1.0 - (1.0 - t).powi(3))
+}
+
+const POP_SECONDS: f64 = 0.18;
+
 /// Stable message-bubble id used by interaction tests.
 pub fn bubble_id(chat: &str, message: &str) -> egui::Id {
     egui::Id::unique(("bubble", chat, message))
@@ -8563,6 +8605,7 @@ pub(crate) fn list_menu(
         // A row drawn outside the conversation holds still.
         animate: false,
         hover_plays: false,
+        autoplay: false,
         player: &app.player,
         voice_speed: app.voice_speed_in(Some(&chat.id)),
         video: &app.video,
@@ -12497,12 +12540,13 @@ fn picture(
                         path,
                         view.player.status(&message.id).state,
                     );
-                let moving = view.animate && sounding || view.hover_plays && response.hovered();
+                let moving = view.animate && (sounding || view.autoplay)
+                    || view.hover_plays && response.hovered();
                 match animation::frame(ui, path, rect, moving) {
                     animation::Frame::Ready(texture) => {
                         ui.painter().image(
                             texture.id(),
-                            rect,
+                            send_pop(ui, message, rect),
                             Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                             Color32::WHITE,
                         );
@@ -12561,12 +12605,20 @@ fn picture(
                         .data_mut(|data| data.insert_temp(pixels_id, texture.size));
                 }
                 let size = fit(texture.size);
-                let response = ui.add(
-                    image
-                        .fit_to_exact_size(size)
-                        .corner_radius(if sticker.is_some() { 0.0 } else { radius })
-                        .sense(Sense::click()),
-                );
+                let response = if sticker.is_some() {
+                    // A sticker just sent grows into place.
+                    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                    response.widget_info(|| egui::WidgetInfo::new(egui::Role::Image));
+                    image.paint_at(ui, send_pop(ui, message, rect));
+                    response
+                } else {
+                    ui.add(
+                        image
+                            .fit_to_exact_size(size)
+                            .corner_radius(radius)
+                            .sense(Sense::click()),
+                    )
+                };
                 let rect = response.rect;
                 if response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -12991,7 +13043,7 @@ fn video(
             ui,
             path,
             rect,
-            view.hover_plays && response.hovered(),
+            view.animate && view.autoplay || view.hover_plays && response.hovered(),
         )),
         _ => None,
     };
@@ -14501,6 +14553,62 @@ mod tests {
                 assert_eq!(emoji_button_tab(Some(open), last), open);
             }
         }
+    }
+
+    #[test]
+    fn a_sent_sticker_grows_into_place() {
+        assert_eq!(pop_scale(0.0), 0.8);
+        assert!(pop_scale(POP_SECONDS / 2.0) > 0.9, "eases out");
+        assert_eq!(pop_scale(POP_SECONDS), 1.0);
+        assert_eq!(pop_scale(5.0), 1.0);
+    }
+
+    /// A sticker delivered while it pops finishes growing; one received, or
+    /// sent long ago, is drawn at its size.
+    #[test]
+    fn a_sent_sticker_finishes_its_pop_once_delivered() {
+        // A fixed clock, so the boundary sample is exactly ten seconds old
+        // whenever the test runs: with the wall clock a second rolling over
+        // between here and the check would make it eleven, and even the
+        // inclusive boundary this pins down would pass.
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: 1_770_000_000,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0));
+        let width_at = |time: f64, message: &Message| {
+            let mut width = 0.0;
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| width = send_pop(ui, message, rect).width());
+            output.textures_delta.clear();
+            width
+        };
+        let mut sent = message(Content::text("sticker"));
+        sent.timestamp = crate::util::now();
+        sent.status = Delivery::Pending;
+        let mut received = sent.clone();
+        received.id = "m2".into();
+        received.from_me = false;
+        let mut old = sent.clone();
+        old.id = "m3".into();
+        old.timestamp = 0;
+        let mut boundary = sent.clone();
+        boundary.id = "m4".into();
+        boundary.timestamp = crate::util::now() - 10;
+        assert!((width_at(1.0, &sent) - 80.0).abs() < 0.01);
+        sent.status = Delivery::Sent;
+        let mid = width_at(1.0 + POP_SECONDS / 2.0, &sent);
+        assert!(mid > 80.0 && mid < 100.0, "{mid}");
+        assert_eq!(width_at(2.0, &sent), 100.0);
+        assert_eq!(width_at(2.0, &received), 100.0);
+        assert_eq!(width_at(2.0, &old), 100.0);
+        // Exactly ten seconds old is no longer "less than ten seconds old".
+        assert_eq!(width_at(1.0, &boundary), 100.0);
     }
 
     /// A participant named like a placeholder of the header's line goes in
@@ -16658,6 +16766,7 @@ END:VCARD"
             now: 0,
             animate: false,
             hover_plays: false,
+            autoplay: false,
             player: &app.player,
             voice_speed: app.settings.voice_speed,
             video: &app.video,
@@ -17681,6 +17790,7 @@ mod reaction_tests {
             now: 0,
             animate: false,
             hover_plays: false,
+            autoplay: false,
             player: &app.player,
             voice_speed: app.settings.voice_speed,
             video: &app.video,

@@ -173,6 +173,7 @@ pub struct SendTurn {
 /// ready for its bubble.
 #[derive(Debug)]
 pub struct PreparedSticker {
+    source: PathBuf,
     pub bytes: Vec<u8>,
     /// SHA-256 of `bytes`: the hash WhatsApp's upload reports, known before it.
     pub sha256: Vec<u8>,

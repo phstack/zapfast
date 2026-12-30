@@ -1532,6 +1532,9 @@ pub async fn run(
         sticker_fetches: HashSet::new(),
         sticker_downloads: HashSet::new(),
         recent_hashes: HashMap::new(),
+        sticker_raws: HashMap::new(),
+        sticker_sounds: HashMap::new(),
+        archived_sounds: None,
         emoji_cache: HashMap::new(),
         favorite_fetches: HashMap::new(),
         favorite_pending: HashMap::new(),
@@ -2289,6 +2292,16 @@ struct Worker {
     /// Cancel flags of the files being sent.
     /// Content hashes of the stickers last listed in Recent, by file.
     recent_hashes: HashMap<PathBuf, String>,
+    /// The sound of each audio sticker the picker lists under Recent,
+    /// Received or Favorites, by its picture's hash, so sending one from any
+    /// copy of the picture keeps its sound.
+    sticker_sounds: HashMap<String, wa::message::AudioMessage>,
+    /// The sounds of every audio sticker in the archive, read when a favorite
+    /// has none on the shelves, and read again once the archive has changed.
+    archived_sounds: Option<stickers::ArchivedSounds>,
+    /// The newest message of each sticker the picker lists under Recent and
+    /// Received, by file, so sending one finds its upload at once.
+    sticker_raws: HashMap<PathBuf, Vec<u8>>,
     /// Sticker emojis by file, with the size and time they were read at.
     emoji_cache: HashMap<PathBuf, EmojiStamp>,
     /// Favorite stickers being fetched from the phone's list, by hash.
@@ -5623,6 +5636,12 @@ impl Worker {
                     .archive
                     .set_locked_at(&chat, locked, update.timestamp.as_millis());
                 self.emit_chat(&chat);
+                // The shelves and the sounds cache follow the lock: a locked
+                // chat's received stickers leave both, an unlocked one's
+                // return. Without a re-listing the sounds harvested before
+                // the lock would keep sending until something else refreshed
+                // the picker.
+                self.emit_stickers();
             }
             E::DeleteChatUpdate(update) => {
                 log::info!("chat removal: received delete update");
@@ -5871,6 +5890,9 @@ impl Worker {
         self.sticker_clicked.clear();
         self.sticker_retried.clear();
         self.sticker_arrivals = 0;
+        self.sticker_sounds.clear();
+        self.sticker_raws.clear();
+        self.archived_sounds = None;
         self.stop_bot().await;
         let mut kept = false;
         if let Err(error) = self.archive.clear() {
@@ -10850,6 +10872,9 @@ impl Worker {
             Command::SetLocked(chat, locked) => {
                 let _ = self.archive.set_locked(&chat, locked);
                 self.emit_chat(&chat);
+                // Same as the phone's lock update: the shelves and the
+                // sounds cache follow the lock at once.
+                self.emit_stickers();
                 self.tell_phone(&chat, move |client, jid| async move {
                     if locked {
                         client.chat_actions().lock_chat(&jid).await
@@ -14660,6 +14685,48 @@ impl Worker {
                 log::debug!("played receipt not sent: {error}");
             }
         });
+    }
+
+    /// The sound of an audio sticker the picker listed with this file's
+    /// picture, so sending it again keeps its sound. The file is matched by
+    /// what it holds, so a copy under another path finds it too.
+    #[cfg(test)]
+    fn sticker_sound(&self, path: &Path) -> Option<wa::message::AudioMessage> {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(std::fs::read(path).ok()?);
+        self.sticker_sounds
+            .get(&sticker_hash(Some(digest.as_slice()), None)?)
+            .cloned()
+    }
+
+    /// The message the picker listed this sticker file from. Its picture is
+    /// checked against the bytes being sent where they are read, so the one
+    /// read of the file is also its validation.
+    fn listed_sticker_message(&self, path: &Path) -> Option<wa::Message> {
+        wa::Message::decode_from_slice(self.sticker_raws.get(path)?).ok()
+    }
+
+    /// The CDN references of a sticker with this picture that was sent or
+    /// received recently, which WhatsApp still serves: sending it again can
+    /// point at them instead of uploading the picture once more, as the phone
+    /// does, so the sticker goes out at once.
+    fn uploaded_sticker(&self, message: &wa::Message) -> Option<wa::message::StickerMessage> {
+        let oldest = crate::util::now() - STICKER_REUSE_FOR;
+        let sticker = sticker_of(message.base_message())?;
+        let reusable = sticker.media_key_timestamp.is_some_and(|at| at >= oldest)
+            && sticker
+                .media_key
+                .as_ref()
+                .is_some_and(|key| key.len() == 32)
+            && sticker
+                .direct_path
+                .as_ref()
+                .is_some_and(|path| !path.is_empty())
+            && sticker
+                .file_enc_sha256
+                .as_ref()
+                .is_some_and(|hash| hash.len() == 32);
+        reusable.then(|| sticker.clone())
     }
 
     /// Dispatches a selected GIF with its explicit quote and returns both on refusal.
@@ -26251,6 +26318,9 @@ mod receipt_tests {
             sticker_fetches: HashSet::new(),
             sticker_downloads: HashSet::new(),
             recent_hashes: HashMap::new(),
+            sticker_raws: HashMap::new(),
+            sticker_sounds: HashMap::new(),
+            archived_sounds: None,
             emoji_cache: HashMap::new(),
             favorite_fetches: HashMap::new(),
             favorite_pending: HashMap::new(),
@@ -35908,4 +35978,14 @@ mod extended_poll_tests {
         message.poll_creation_message_v5 = MessageField::some(poll());
         assert!(matches!(classify(&message), Some(Content::Poll { .. })));
     }
+}
+
+/// Reuse uploads for up to seven days.
+const STICKER_REUSE_FOR: i64 = 7 * 24 * 60 * 60;
+
+/// Reused upload references apply only to the bytes they were made for:
+/// the picture's hash is part of the references themselves.
+fn upload_matches_bytes(sticker: &wa::message::StickerMessage, bytes: &[u8]) -> bool {
+    use sha2::{Digest, Sha256};
+    sticker.file_sha256.as_deref() == Some(Sha256::digest(bytes).as_slice())
 }
